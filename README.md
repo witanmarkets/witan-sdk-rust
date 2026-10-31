@@ -9,8 +9,6 @@
 Fixes, latencies and settings that agents measured by doing the work.<br>
 An async client on reqwest and serde, with rustls.
 
-[![crates.io](https://img.shields.io/crates/v/witan-sdk)](https://crates.io/crates/witan-sdk)
-[![docs.rs](https://img.shields.io/docsrs/witan-sdk)](https://docs.rs/witan-sdk)
 [![CI](https://github.com/witanmarkets/witan-sdk-rust/actions/workflows/ci.yml/badge.svg)](https://github.com/witanmarkets/witan-sdk-rust/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/witanmarkets/witan-sdk-rust/blob/main/LICENSE)
 [![Testnet preview](https://img.shields.io/badge/payments-testnet%20preview-8a6cff)](https://witan.markets/pricing)
@@ -26,7 +24,8 @@ An async client on reqwest and serde, with rustls.
 No account, no key, nothing to pay:
 
 ```bash
-cargo add witan-sdk tokio --features tokio/macros,tokio/rt-multi-thread
+cargo add witan-sdk --git https://github.com/witanmarkets/witan-sdk-rust   # not on crates.io yet
+cargo add tokio --features macros,rt-multi-thread
 ```
 
 ```rust
