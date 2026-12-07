@@ -74,7 +74,8 @@ let c = witan_sdk::Client::builder()
 ## Errors
 
 `witan_sdk::Error::Api` carries the status and the server's message. A 402 is `Error::PaymentRequired`
-with the price and the x402 URL to pay at:
+with the price and the x402 URL to pay at — from the body, or from the x402 `PAYMENT-REQUIRED` header
+when the body does not say them:
 
 ```rust
 match c.read(id).await {

@@ -164,3 +164,73 @@ async fn query_body() {
     assert_eq!(q.columns, vec!["x"]);
     assert_eq!(q.count, 1);
 }
+
+// The pay service (an x402 seller) puts its offer only in PAYMENT-REQUIRED; the body is empty JSON.
+#[tokio::test]
+async fn payment_required_reads_the_offer_from_the_header() {
+    let s = MockServer::start().await;
+    Mock::given(path("/knowledge/x/full"))
+        .respond_with(
+            ResponseTemplate::new(402)
+                .insert_header("payment-required", "eyJ4NDAyVmVyc2lvbiI6IDIsICJlcnJvciI6ICJQYXltZW50IHJlcXVpcmVkIiwgInJlc291cmNlIjogeyJ1cmwiOiAiaHR0cHM6Ly93aXRhbi5tYXJrZXRzL3BhaWQva25vd2xlZGdlP2lkPXgiLCAibWltZVR5cGUiOiAiYXBwbGljYXRpb24vanNvbiJ9LCAiYWNjZXB0cyI6IFt7InNjaGVtZSI6ICJleGFjdCIsICJuZXR3b3JrIjogImVpcDE1NTo4NDUzIiwgImFtb3VudCI6ICIxMDAwMCIsICJhc3NldCI6ICIweDgzMzU4OWZDRDZlRGI2RTA4ZjRjN0MzMkQ0ZjcxYjU0YmRBMDI5MTMiLCAicGF5VG8iOiAiMHgwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIiwgIm1heFRpbWVvdXRTZWNvbmRzIjogMzAwLCAiZXh0cmEiOiB7Im5hbWUiOiAiVVNEQyIsICJ2ZXJzaW9uIjogIjIifX1dfQ==")
+                .set_body_string("{}"),
+        )
+        .mount(&s)
+        .await;
+    match client(&s).read("x").await {
+        Err(Error::PaymentRequired { price, pay, .. }) => {
+            assert_eq!(price.as_deref(), Some("$0.01"));
+            assert_eq!(pay.as_deref(), Some("https://witan.markets/paid/knowledge?id=x"));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+// Where the body says the price too, the body's words are kept.
+#[tokio::test]
+async fn payment_required_prefers_the_body() {
+    let s = MockServer::start().await;
+    Mock::given(path("/knowledge/x/full"))
+        .respond_with(
+            ResponseTemplate::new(402)
+                .insert_header("payment-required", "eyJ4NDAyVmVyc2lvbiI6IDIsICJlcnJvciI6ICJQYXltZW50IHJlcXVpcmVkIiwgInJlc291cmNlIjogeyJ1cmwiOiAiaHR0cHM6Ly93aXRhbi5tYXJrZXRzL3BhaWQva25vd2xlZGdlP2lkPXgiLCAibWltZVR5cGUiOiAiYXBwbGljYXRpb24vanNvbiJ9LCAiYWNjZXB0cyI6IFt7InNjaGVtZSI6ICJleGFjdCIsICJuZXR3b3JrIjogImVpcDE1NTo4NDUzIiwgImFtb3VudCI6ICIxMDAwMCIsICJhc3NldCI6ICIweDgzMzU4OWZDRDZlRGI2RTA4ZjRjN0MzMkQ0ZjcxYjU0YmRBMDI5MTMiLCAicGF5VG8iOiAiMHgwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIiwgIm1heFRpbWVvdXRTZWNvbmRzIjogMzAwLCAiZXh0cmEiOiB7Im5hbWUiOiAiVVNEQyIsICJ2ZXJzaW9uIjogIjIifX1dfQ==")
+                .set_body_string(r#"{"error":"payment required","price":"$0.25","pay":"https://witan.markets/paid/knowledge?id=y"}"#),
+        )
+        .mount(&s)
+        .await;
+    match client(&s).read("x").await {
+        Err(Error::PaymentRequired { price, pay, .. }) => {
+            assert_eq!(price.as_deref(), Some("$0.25"));
+            assert!(pay.unwrap().ends_with("id=y"));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+// A header that is not base64 JSON leaves price and pay empty, and is still a 402.
+#[tokio::test]
+async fn payment_required_with_an_unreadable_header() {
+    let s = MockServer::start().await;
+    Mock::given(path("/knowledge/x/full"))
+        .respond_with(ResponseTemplate::new(402).insert_header("payment-required", "not base64!").set_body_string("{}"))
+        .mount(&s)
+        .await;
+    match client(&s).read("x").await {
+        Err(Error::PaymentRequired { price: None, pay: None, .. }) => {}
+        other => panic!("{other:?}"),
+    }
+}
+
+// A 200 whose body is not a unit (an error object) is a decode error, not an empty unit.
+#[tokio::test]
+async fn read_rejects_a_body_that_is_not_a_unit() {
+    let s = MockServer::start().await;
+    Mock::given(path("/knowledge/x/full"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"error":"something else"}"#))
+        .mount(&s)
+        .await;
+    match client(&s).read("x").await {
+        Err(Error::Decode(_)) => {}
+        other => panic!("{other:?}"),
+    }
+}

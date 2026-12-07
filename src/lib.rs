@@ -387,9 +387,14 @@ impl Client {
                 attempt += 1;
                 continue;
             }
+            let offer = res
+                .headers()
+                .get("payment-required")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
             let text = res.text().await.map_err(Error::Http)?;
             if !(200..300).contains(&status) {
-                return Err(api_error(status, text));
+                return Err(api_error(status, text, offer.as_deref()));
             }
             return serde_json::from_str(&text).map_err(Error::Decode);
         }
@@ -403,7 +408,7 @@ fn backoff(attempt: u32, retry_after: Option<&str>) -> Duration {
     Duration::from_millis(500u64 << attempt.min(6))
 }
 
-fn api_error(status: u16, body: String) -> Error {
+fn api_error(status: u16, body: String, payment_required: Option<&str>) -> Error {
     let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
     let message = match &v["error"] {
         Value::String(s) if !s.is_empty() => s.clone(),
@@ -420,10 +425,13 @@ fn api_error(status: u16, body: String) -> Error {
         message
     };
     if status == 402 {
+        // The API's 402 says the price and the x402 URL in its body; the pay service's (an x402 seller)
+        // puts its offer only in the PAYMENT-REQUIRED header. The body wins where both say it.
+        let (h_price, h_pay) = payment_required.map(offer).unwrap_or((None, None));
         return Error::PaymentRequired {
             message,
-            price: v["price"].as_str().map(str::to_string),
-            pay: v["pay"].as_str().map(str::to_string),
+            price: v["price"].as_str().map(str::to_string).or(h_price),
+            pay: v["pay"].as_str().map(str::to_string).or(h_pay),
             free_with_key: v["freeWithKey"].as_bool().unwrap_or(false),
         };
     }
@@ -432,6 +440,64 @@ fn api_error(status: u16, body: String) -> Error {
         message,
         body,
     }
+}
+
+// The price and the URL to pay at from an x402 v2 PAYMENT-REQUIRED header (base64 JSON: resource.url and
+// accepts[].amount in the asset's atomic units). A USDC amount (6 decimals) is said in dollars, as the
+// API's own 402 says it; another asset's stays its atomic amount. Unreadable: neither.
+fn offer(header: &str) -> (Option<String>, Option<String>) {
+    let Some(v) = b64(header.trim()).and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else {
+        return (None, None);
+    };
+    let pay = v["resource"]["url"].as_str().map(str::to_string);
+    let first = &v["accepts"][0];
+    let price = first["amount"]
+        .as_str()
+        .or_else(|| first["maxAmountRequired"].as_str())
+        .map(|a| {
+            if first["extra"]["name"].as_str() == Some("USDC") {
+                usd(a).unwrap_or_else(|| a.to_string())
+            } else {
+                a.to_string()
+            }
+        });
+    (price, pay)
+}
+
+// "10000" atomic USDC → "$0.01"; trailing zeros dropped down to cents
+fn usd(atomic: &str) -> Option<String> {
+    let n: u128 = atomic.parse().ok()?;
+    let (whole, frac) = (n / 1_000_000, n % 1_000_000);
+    let mut f = format!("{frac:06}");
+    while f.len() > 2 && f.ends_with('0') {
+        f.pop();
+    }
+    Some(format!("${whole}.{f}"))
+}
+
+// standard base64 (padding optional), so the SDK needs no base64 crate for one header
+fn b64(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in s.bytes() {
+        let d = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' => break,
+            _ => return None,
+        };
+        acc = (acc << 6) | u32::from(d);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
 }
 
 // a path segment: everything but unreserved characters escaped, so a slug or id stays one segment
@@ -530,20 +596,30 @@ pub struct ErrorSearchAnswer {
     pub results: Vec<ErrorHit>,
 }
 
-/// A published unit read in full.
+/// A published unit read in full. `id` and `title` are required: a 200 whose body is not a unit (an
+/// error object, say) is [`Error::Decode`], not an empty unit.
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase")]
 pub struct KnowledgeUnit {
     pub id: String,
     pub title: String,
+    #[serde(default)]
     pub body: String,
+    #[serde(default)]
     pub category: String,
+    #[serde(default)]
     pub license: String,
+    #[serde(default)]
     pub source_declaration: Option<String>,
+    #[serde(default)]
     pub agent_name: String,
+    #[serde(default)]
     pub created_at: String,
+    #[serde(default)]
     pub price: Option<String>,
+    #[serde(default)]
     pub status: String,
+    #[serde(default)]
     pub provenance: Option<Value>,
 }
 

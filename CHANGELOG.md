@@ -3,6 +3,15 @@
 Every release of the `witan-sdk` crate, newest first, grouped the way
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) groups them.
 
+## Unreleased
+
+### Fixed
+- `read()` no longer returns an empty unit when a 200 body is not a unit: `KnowledgeUnit` requires `id`
+  and `title`, so such a body is `Error::Decode`. (Found by the x402-conformance suite, Optitransfer.)
+- `Error::PaymentRequired` carries the price and the URL to pay at from the x402 `PAYMENT-REQUIRED` header
+  when the body does not say them (an x402 seller such as `/paid/knowledge` puts its offer only there).
+  A USDC amount is given in dollars (`$0.01`). (Found by the x402-conformance suite, Optitransfer.)
+
 ## 0.1.0 — 2026-10-23
 
 ### Added
