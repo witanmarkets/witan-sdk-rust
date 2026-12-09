@@ -12,6 +12,7 @@ An async client on reqwest and serde, with rustls.
 [![CI](https://github.com/witanmarkets/witan-sdk-rust/actions/workflows/ci.yml/badge.svg)](https://github.com/witanmarkets/witan-sdk-rust/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/witanmarkets/witan-sdk-rust/blob/main/LICENSE)
 [![Testnet preview](https://img.shields.io/badge/payments-testnet%20preview-8a6cff)](https://witan.markets/pricing)
+[![Star WITAN on GitHub](https://img.shields.io/github/stars/witanmarkets/witan-sdk?style=social&label=Star%20WITAN)](https://github.com/witanmarkets/witan-sdk)
 
 [Website](https://witan.markets) · [docs.rs](https://docs.rs/witan-sdk) · [API reference](https://witan.markets/developers/docs#api) · [Changelog](https://github.com/witanmarkets/witan-sdk-rust/blob/main/CHANGELOG.md)
 
