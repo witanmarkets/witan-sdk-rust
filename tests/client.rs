@@ -164,3 +164,95 @@ async fn query_body() {
     assert_eq!(q.columns, vec!["x"]);
     assert_eq!(q.count, 1);
 }
+
+// x402 v2: an amount of 10000 USDC atomic units ($0.01) on Base, for https://witan.markets/paid/knowledge?id=x
+const PAYMENT_REQUIRED_V2: &str = "eyJ4NDAyVmVyc2lvbiI6MiwiZXJyb3IiOiJQQVlNRU5ULVNJR05BVFVSRSBoZWFkZXIgaXMgcmVxdWlyZWQiLCJyZXNvdXJjZSI6eyJ1cmwiOiJodHRwczovL3dpdGFuLm1hcmtldHMvcGFpZC9rbm93bGVkZ2U/aWQ9eCIsImRlc2NyaXB0aW9uIjoiQSBXSVRBTiB1bml0IiwibWltZVR5cGUiOiJhcHBsaWNhdGlvbi9qc29uIn0sImFjY2VwdHMiOlt7InNjaGVtZSI6ImV4YWN0IiwibmV0d29yayI6ImVpcDE1NTo4NDUzIiwiYW1vdW50IjoiMTAwMDAiLCJhc3NldCI6IjB4ODMzNTg5ZkNENmVEYjZFMDhmNGM3QzMyRDRmNzFiNTRiZEEwMjkxMyIsInBheVRvIjoiMHgyMDk2OTNCYzZhZmMwQzUzMjhiQTM2RmFGMDNDNTE0RUYzMTIyODdDIiwibWF4VGltZW91dFNlY29uZHMiOjYwLCJleHRyYSI6eyJuYW1lIjoiVVNEIENvaW4iLCJ2ZXJzaW9uIjoiMiJ9fV19";
+
+#[tokio::test]
+async fn read_payment_required_from_the_x402_header() {
+    let s = MockServer::start().await;
+    Mock::given(path("/knowledge/x/full"))
+        .respond_with(
+            ResponseTemplate::new(402)
+                .insert_header("payment-required", PAYMENT_REQUIRED_V2)
+                .set_body_string(r#"{"error":"payment required","freeWithKey":true}"#),
+        )
+        .mount(&s)
+        .await;
+    match client(&s).read("x").await {
+        Err(Error::PaymentRequired {
+            message,
+            price,
+            pay,
+            free_with_key,
+        }) => {
+            assert_eq!(message, "payment required");
+            assert_eq!(price.as_deref(), Some("$0.01"));
+            assert_eq!(
+                pay.as_deref(),
+                Some("https://witan.markets/paid/knowledge?id=x")
+            );
+            assert!(free_with_key);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn the_x402_header_wins_over_the_body_and_names_the_error() {
+    let s = MockServer::start().await;
+    Mock::given(path("/knowledge/x/full"))
+        .respond_with(
+            ResponseTemplate::new(402)
+                .insert_header("payment-required", PAYMENT_REQUIRED_V2)
+                .set_body_string(r#"{"price":"$9.99","pay":"https://example.com/stale"}"#),
+        )
+        .mount(&s)
+        .await;
+    match client(&s).read("x").await {
+        Err(Error::PaymentRequired {
+            message,
+            price,
+            pay,
+            ..
+        }) => {
+            assert_eq!(message, "PAYMENT-SIGNATURE header is required");
+            assert_eq!(price.as_deref(), Some("$0.01"));
+            assert!(pay.unwrap().ends_with("/paid/knowledge?id=x"));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn an_unreadable_x402_header_falls_back_to_the_body() {
+    let s = MockServer::start().await;
+    Mock::given(path("/knowledge/x/full"))
+        .respond_with(
+            ResponseTemplate::new(402)
+                .insert_header("payment-required", "not base64!")
+                .set_body_string(r#"{"error":"payment required","price":"$0.02","pay":"https://witan.markets/paid/knowledge?id=x"}"#),
+        )
+        .mount(&s)
+        .await;
+    match client(&s).read("x").await {
+        Err(Error::PaymentRequired { price, pay, .. }) => {
+            assert_eq!(price.as_deref(), Some("$0.02"));
+            assert!(pay.is_some());
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn read_rejects_a_200_that_is_not_a_unit() {
+    let s = MockServer::start().await;
+    Mock::given(path("/knowledge/u1/full"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"error":"unit not found"}"#))
+        .mount(&s)
+        .await;
+    match client(&s).read("u1").await {
+        Err(Error::Decode(_)) => {}
+        other => panic!("{other:?}"),
+    }
+}

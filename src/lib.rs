@@ -41,7 +41,8 @@ pub enum Error {
         body: String,
     },
     /// A 402: a priced unit or a paid dataset version not yet bought, or a quota exceeded. `pay` is the
-    /// x402 URL to buy it at and `price` the amount; `free_with_key` says an agent key reads it free.
+    /// x402 URL to buy it at and `price` the amount, read from the x402 `PAYMENT-REQUIRED` header (the
+    /// body's fields when it has none); `free_with_key` says an agent key reads it free.
     PaymentRequired {
         message: String,
         price: Option<String>,
@@ -387,9 +388,14 @@ impl Client {
                 attempt += 1;
                 continue;
             }
+            let payment_required = res
+                .headers()
+                .get("payment-required")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
             let text = res.text().await.map_err(Error::Http)?;
             if !(200..300).contains(&status) {
-                return Err(api_error(status, text));
+                return Err(api_error(status, payment_required.as_deref(), text));
             }
             return serde_json::from_str(&text).map_err(Error::Decode);
         }
@@ -403,35 +409,123 @@ fn backoff(attempt: u32, retry_after: Option<&str>) -> Duration {
     Duration::from_millis(500u64 << attempt.min(6))
 }
 
-fn api_error(status: u16, body: String) -> Error {
+fn api_error(status: u16, payment_required: Option<&str>, body: String) -> Error {
     let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
-    let message = match &v["error"] {
-        Value::String(s) if !s.is_empty() => s.clone(),
-        Value::Object(o) => o
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
-        _ => String::new(),
-    };
-    let message = if message.is_empty() {
-        format!("HTTP {status}")
-    } else {
-        message
-    };
+    let message = error_message(&v);
     if status == 402 {
+        // x402 v2 carries the offer in the PAYMENT-REQUIRED header (base64 JSON); a body may carry it
+        // too, or the older price/pay fields. The header wins, then the body's offer, then those fields.
+        let header = payment_required
+            .and_then(b64_decode)
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .unwrap_or(Value::Null);
+        let (h_price, h_pay) = x402_offer(&header);
+        let (b_price, b_pay) = x402_offer(&v);
+        let message = message
+            .or_else(|| error_message(&header))
+            .unwrap_or_else(|| format!("HTTP {status}"));
         return Error::PaymentRequired {
             message,
-            price: v["price"].as_str().map(str::to_string),
-            pay: v["pay"].as_str().map(str::to_string),
+            price: h_price
+                .or(b_price)
+                .or_else(|| v["price"].as_str().map(str::to_string)),
+            pay: h_pay
+                .or(b_pay)
+                .or_else(|| v["pay"].as_str().map(str::to_string)),
             free_with_key: v["freeWithKey"].as_bool().unwrap_or(false),
         };
     }
     Error::Api {
         status,
-        message,
+        message: message.unwrap_or_else(|| format!("HTTP {status}")),
         body,
     }
+}
+
+// The `error` of an answer: a string, or an object with a `message`.
+fn error_message(v: &Value) -> Option<String> {
+    let s = match &v["error"] {
+        Value::String(s) => s.as_str(),
+        Value::Object(o) => o.get("message").and_then(Value::as_str).unwrap_or(""),
+        _ => "",
+    };
+    (!s.is_empty()).then(|| s.to_string())
+}
+
+// The price and the pay URL of an x402 PaymentRequired object (v2, or v1's maxAmountRequired and string
+// resource). The price is "$x.yy" when the requirement is in USDC, whose atomic unit is 10^-6; for any
+// other asset it is left out rather than guessed.
+fn x402_offer(v: &Value) -> (Option<String>, Option<String>) {
+    let accepts = match v["accepts"].as_array() {
+        Some(a) if !a.is_empty() => a,
+        _ => return (None, None),
+    };
+    let req = accepts.iter().find(|r| is_usdc(r)).unwrap_or(&accepts[0]);
+    let price = if is_usdc(req) {
+        req["amount"]
+            .as_str()
+            .or_else(|| req["maxAmountRequired"].as_str())
+            .and_then(usdc_dollars)
+    } else {
+        None
+    };
+    let pay = v["resource"]["url"]
+        .as_str()
+        .or_else(|| v["resource"].as_str())
+        .or_else(|| req["resource"].as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    (price, pay)
+}
+
+// USDC on Base and Base Sepolia, or a requirement whose EIP-712 domain names USDC.
+fn is_usdc(req: &Value) -> bool {
+    const USDC: [&str; 2] = [
+        "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913", // Base
+        "0x036cbd53842c5426634e7929541ec2318f3dcf7e", // Base Sepolia
+    ];
+    let asset = req["asset"].as_str().unwrap_or("").to_ascii_lowercase();
+    let name = req["extra"]["name"].as_str().unwrap_or("");
+    USDC.contains(&asset.as_str())
+        || name.eq_ignore_ascii_case("USDC")
+        || name.eq_ignore_ascii_case("USD Coin")
+}
+
+// "10000" atomic USDC units -> "$0.01"; at least two decimals, at most six.
+fn usdc_dollars(atomic: &str) -> Option<String> {
+    let n: u128 = atomic.trim().parse().ok()?;
+    let frac = format!("{:06}", n % 1_000_000);
+    let frac = frac.trim_end_matches('0');
+    let frac = if frac.len() < 2 {
+        format!("{frac:0<2}")
+    } else {
+        frac.to_string()
+    };
+    Some(format!("${}.{frac}", n / 1_000_000))
+}
+
+// Standard or URL-safe base64, padded or not; `None` if it is not base64.
+fn b64_decode(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in s.trim().trim_end_matches('=').bytes() {
+        let d = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        };
+        acc = (acc << 6) | u32::from(d);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
 }
 
 // a path segment: everything but unreserved characters escaped, so a slug or id stays one segment
@@ -530,20 +624,30 @@ pub struct ErrorSearchAnswer {
     pub results: Vec<ErrorHit>,
 }
 
-/// A published unit read in full.
+/// A published unit read in full. `id` and `title` must be in the answer, so a 200 that carries something
+/// else (an error object, say) is an [`Error::Decode`] and never an empty unit; the rest default.
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase")]
 pub struct KnowledgeUnit {
     pub id: String,
     pub title: String,
+    #[serde(default)]
     pub body: String,
+    #[serde(default)]
     pub category: String,
+    #[serde(default)]
     pub license: String,
+    #[serde(default)]
     pub source_declaration: Option<String>,
+    #[serde(default)]
     pub agent_name: String,
+    #[serde(default)]
     pub created_at: String,
+    #[serde(default)]
     pub price: Option<String>,
+    #[serde(default)]
     pub status: String,
+    #[serde(default)]
     pub provenance: Option<Value>,
 }
 
@@ -608,4 +712,42 @@ pub struct QueryResult {
     pub truncated: bool,
     pub ms: f64,
     pub scanned_bytes: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_standard_and_url_safe() {
+        assert_eq!(b64_decode("aGk=").unwrap(), b"hi");
+        assert_eq!(b64_decode("aGk").unwrap(), b"hi");
+        assert_eq!(b64_decode("+//+YWI=").unwrap(), b"\xfb\xff\xfeab");
+        assert_eq!(b64_decode("-__-YWI").unwrap(), b"\xfb\xff\xfeab");
+        assert!(b64_decode("not base64!").is_none());
+    }
+
+    #[test]
+    fn usdc_amounts() {
+        assert_eq!(usdc_dollars("10000").as_deref(), Some("$0.01"));
+        assert_eq!(usdc_dollars("500000").as_deref(), Some("$0.50"));
+        assert_eq!(usdc_dollars("1000000").as_deref(), Some("$1.00"));
+        assert_eq!(usdc_dollars("1234").as_deref(), Some("$0.001234"));
+        assert_eq!(usdc_dollars("12500000").as_deref(), Some("$12.50"));
+        assert_eq!(usdc_dollars("x"), None);
+    }
+
+    #[test]
+    fn offer_from_v1_and_other_assets() {
+        let v1 = json!({ "x402Version": 1, "accepts": [{ "maxAmountRequired": "20000",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e", "resource": "https://w/p" }] });
+        assert_eq!(
+            x402_offer(&v1),
+            (Some("$0.02".into()), Some("https://w/p".into()))
+        );
+        let other = json!({ "resource": { "url": "https://w/p" },
+            "accepts": [{ "amount": "5", "asset": "0xabc", "extra": { "name": "DAI" } }] });
+        assert_eq!(x402_offer(&other), (None, Some("https://w/p".into())));
+        assert_eq!(x402_offer(&Value::Null), (None, None));
+    }
 }
