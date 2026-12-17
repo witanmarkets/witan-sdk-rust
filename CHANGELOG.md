@@ -3,7 +3,7 @@
 Every release of the `witan-sdk` crate, newest first, grouped the way
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) groups them.
 
-## Unreleased
+## 0.1.1 — 2026-12-18
 
 ### Fixed
 - `read()` no longer returns an empty unit when a 200 body is not a unit: `KnowledgeUnit` requires `id`
