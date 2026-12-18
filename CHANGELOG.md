@@ -3,6 +3,12 @@
 Every release of the `witan-sdk` crate, newest first, grouped the way
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) groups them.
 
+## 0.1.2 — 2026-12-18
+
+### Fixed
+- The same code as 0.1.1, formatted with `cargo fmt`: the v0.1.1 tag failed the release check on formatting,
+  so 0.1.1 was never published to crates.io.
+
 ## 0.1.1 — 2026-12-18
 
 ### Fixed

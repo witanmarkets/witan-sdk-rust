@@ -180,7 +180,10 @@ async fn payment_required_reads_the_offer_from_the_header() {
     match client(&s).read("x").await {
         Err(Error::PaymentRequired { price, pay, .. }) => {
             assert_eq!(price.as_deref(), Some("$0.01"));
-            assert_eq!(pay.as_deref(), Some("https://witan.markets/paid/knowledge?id=x"));
+            assert_eq!(
+                pay.as_deref(),
+                Some("https://witan.markets/paid/knowledge?id=x")
+            );
         }
         other => panic!("{other:?}"),
     }
@@ -212,11 +215,19 @@ async fn payment_required_prefers_the_body() {
 async fn payment_required_with_an_unreadable_header() {
     let s = MockServer::start().await;
     Mock::given(path("/knowledge/x/full"))
-        .respond_with(ResponseTemplate::new(402).insert_header("payment-required", "not base64!").set_body_string("{}"))
+        .respond_with(
+            ResponseTemplate::new(402)
+                .insert_header("payment-required", "not base64!")
+                .set_body_string("{}"),
+        )
         .mount(&s)
         .await;
     match client(&s).read("x").await {
-        Err(Error::PaymentRequired { price: None, pay: None, .. }) => {}
+        Err(Error::PaymentRequired {
+            price: None,
+            pay: None,
+            ..
+        }) => {}
         other => panic!("{other:?}"),
     }
 }
