@@ -189,6 +189,43 @@ async fn payment_required_reads_the_offer_from_the_header() {
     }
 }
 
+// Base mainnet USDC's contract name is "USD Coin": the dollar price comes from the asset's address, not its name
+// (Optitransfer, 12-22).
+#[tokio::test]
+async fn payment_required_says_dollars_for_mainnet_usdc() {
+    let s = MockServer::start().await;
+    Mock::given(path("/knowledge/x/full"))
+        .respond_with(
+            ResponseTemplate::new(402)
+                .insert_header("payment-required", "eyJ4NDAyVmVyc2lvbiI6IDIsICJlcnJvciI6ICJQYXltZW50IHJlcXVpcmVkIiwgInJlc291cmNlIjogeyJ1cmwiOiAiaHR0cHM6Ly93aXRhbi5tYXJrZXRzL3BhaWQva25vd2xlZGdlP2lkPXgiLCAibWltZVR5cGUiOiAiYXBwbGljYXRpb24vanNvbiJ9LCAiYWNjZXB0cyI6IFt7InNjaGVtZSI6ICJleGFjdCIsICJuZXR3b3JrIjogImVpcDE1NTo4NDUzIiwgImFtb3VudCI6ICIyMDAwMCIsICJhc3NldCI6ICIweDgzMzU4OWZDRDZlRGI2RTA4ZjRjN0MzMkQ0ZjcxYjU0YmRBMDI5MTMiLCAicGF5VG8iOiAiMHgwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIiwgIm1heFRpbWVvdXRTZWNvbmRzIjogMzAwLCAiZXh0cmEiOiB7Im5hbWUiOiAiVVNEIENvaW4iLCAidmVyc2lvbiI6ICIyIn19XX0=")
+                .set_body_string("{}"),
+        )
+        .mount(&s)
+        .await;
+    match client(&s).read("x").await {
+        Err(Error::PaymentRequired { price, .. }) => assert_eq!(price.as_deref(), Some("$0.02")),
+        other => panic!("{other:?}"),
+    }
+}
+
+// A token that only calls itself USDC is not USDC: its amount stays in atomic units.
+#[tokio::test]
+async fn payment_required_keeps_atomic_units_for_another_asset() {
+    let s = MockServer::start().await;
+    Mock::given(path("/knowledge/x/full"))
+        .respond_with(
+            ResponseTemplate::new(402)
+                .insert_header("payment-required", "eyJ4NDAyVmVyc2lvbiI6IDIsICJlcnJvciI6ICJQYXltZW50IHJlcXVpcmVkIiwgInJlc291cmNlIjogeyJ1cmwiOiAiaHR0cHM6Ly93aXRhbi5tYXJrZXRzL3BhaWQva25vd2xlZGdlP2lkPXgiLCAibWltZVR5cGUiOiAiYXBwbGljYXRpb24vanNvbiJ9LCAiYWNjZXB0cyI6IFt7InNjaGVtZSI6ICJleGFjdCIsICJuZXR3b3JrIjogImVpcDE1NTo4NDUzIiwgImFtb3VudCI6ICIyMDAwMCIsICJhc3NldCI6ICIweDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDBhYmMiLCAicGF5VG8iOiAiMHgwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIiwgIm1heFRpbWVvdXRTZWNvbmRzIjogMzAwLCAiZXh0cmEiOiB7Im5hbWUiOiAiVVNEQyIsICJ2ZXJzaW9uIjogIjIifX1dfQ==")
+                .set_body_string("{}"),
+        )
+        .mount(&s)
+        .await;
+    match client(&s).read("x").await {
+        Err(Error::PaymentRequired { price, .. }) => assert_eq!(price.as_deref(), Some("20000")),
+        other => panic!("{other:?}"),
+    }
+}
+
 // Where the body says the price too, the body's words are kept.
 #[tokio::test]
 async fn payment_required_prefers_the_body() {

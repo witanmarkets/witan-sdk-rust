@@ -3,6 +3,14 @@
 Every release of the `witan-sdk` crate, newest first, grouped the way
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) groups them.
 
+## 0.1.3 — 2026-12-22
+
+### Fixed
+- `Error::PaymentRequired` says a USDC price in dollars on Base mainnet too: USDC is told by its contract
+  address on Base or Base Sepolia, not by `extra.name`, which is "USD Coin" on mainnet, so `$0.02` came out
+  as `20000`. A token that only names itself USDC keeps its atomic amount. (Found by the x402-conformance
+  suite, Optitransfer.)
+
 ## 0.1.2 — 2026-12-18
 
 ### Fixed

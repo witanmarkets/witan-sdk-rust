@@ -455,13 +455,31 @@ fn offer(header: &str) -> (Option<String>, Option<String>) {
         .as_str()
         .or_else(|| first["maxAmountRequired"].as_str())
         .map(|a| {
-            if first["extra"]["name"].as_str() == Some("USDC") {
+            if is_usdc(first) {
                 usd(a).unwrap_or_else(|| a.to_string())
             } else {
                 a.to_string()
             }
         });
     (price, pay)
+}
+
+// USDC by its contract on Base or Base Sepolia, not by extra.name: the mainnet contract's EIP-712 name is
+// "USD Coin", the testnet one's "USDC" (Optitransfer, 12-22). A name alone is trusted only without an asset.
+fn is_usdc(accept: &Value) -> bool {
+    const USDC: [(&str, &str); 2] = [
+        ("eip155:8453", "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"),
+        ("eip155:84532", "0x036cbd53842c5426634e7929541ec2318f3dcf7e"),
+    ];
+    match accept["asset"].as_str() {
+        Some(asset) => {
+            let asset = asset.to_ascii_lowercase();
+            let network = accept["network"].as_str().unwrap_or("");
+            USDC.iter()
+                .any(|(n, a)| *a == asset && (network.is_empty() || *n == network))
+        }
+        None => matches!(accept["extra"]["name"].as_str(), Some("USDC" | "USD Coin")),
+    }
 }
 
 // "10000" atomic USDC → "$0.01"; trailing zeros dropped down to cents
